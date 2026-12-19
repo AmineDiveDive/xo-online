@@ -62,7 +62,7 @@ input{font:inherit;width:100%;padding:11px 12px;border-radius:12px;border:1px so
 <section id="s-lobby" class="screen">
   <div class="card row">
     <img class="av" id="myPhoto" alt="">
-    <div class="grow"><div class="name" id="myName"></div><div class="mut">كودك للأصدقاء</div></div>
+    <div class="grow"><div class="name" id="myName"></div><div class="mut" id="myStats">🏆 0 فوز · 0 خسارة · 0 تعادل</div></div>
     <button class="sec sm" id="btnLogout">خروج</button>
   </div>
 
@@ -91,7 +91,7 @@ input{font:inherit;width:100%;padding:11px 12px;border-radius:12px;border:1px so
   </div>
 
   <div class="card">
-    <h2>قائمة الأصدقاء <span class="mut" id="fCount"></span></h2>
+    <h2>🏆 أفضل اللاعبين</h2><div id="lb" class="mut">...</div></div><div class="card"><h2>قائمة الأصدقاء <span class="mut" id="fCount"></span></h2>
     <div id="friendList"><div class="mut">لا يوجد أصدقاء بعد. شارك كودك أو أضف كود صديقك.</div></div>
   </div>
 </section>
@@ -107,6 +107,12 @@ input{font:inherit;width:100%;padding:11px 12px;border-radius:12px;border:1px so
   </div>
   <div class="board" id="board"></div>
   <div class="status" id="status"></div>
+  <div class="mut" id="timer" style="text-align:center"></div>
+  <div class="card" style="margin-top:14px">
+    <div id="chatBox" style="height:110px;overflow:auto;font-size:14px"></div>
+    <div class="row" style="margin-top:8px"><input id="chatIn" maxlength="80" placeholder="اكتب رسالة..." style="text-transform:none;letter-spacing:0;text-align:right"><button class="sm" id="chatSend" style="flex:none">إرسال</button></div>
+    <div style="margin-top:8px;display:flex;gap:6px;justify-content:center"><button class="sm sec q">👍</button><button class="sm sec q">😂</button><button class="sm sec q">😮</button><button class="sm sec q">🔥</button><button class="sm sec q">GG</button></div>
+  </div>
   <div style="text-align:center;margin-top:14px">
     <button class="sec" id="btnMic">🎤 تشغيل الميكروفون</button>
     <div class="mut" id="voiceSt" style="margin-top:6px"></div>
@@ -121,7 +127,7 @@ input{font:inherit;width:100%;padding:11px 12px;border-radius:12px;border:1px so
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { getDatabase, ref, get, set, update, remove, push, onValue, onChildAdded, onDisconnect, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
+import { getDatabase, ref, get, set, update, remove, push, onValue, onChildAdded, query, orderByChild, limitToLast, onDisconnect, runTransaction, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCZV5eZGDRF3p2Rqj8fSu-xqGVuWcr_mFU",
@@ -183,6 +189,7 @@ async function initUser(){
   });
   listenFriends();
   listenInvites();
+  listenStats();
 }
 
 async function genCode(){
@@ -201,6 +208,7 @@ async function goOffline(){
 }
 function cleanup(){
   [friendsUnsub, invUnsub, presenceUnsub, gameUnsub].forEach(u => u && u());
+  miscUnsubs.forEach(u => u()); miscUnsubs = [];
   Object.values(friendUserUnsubs).forEach(u => u());
   friendsUnsub = invUnsub = presenceUnsub = gameUnsub = null;
   friendUserUnsubs = {}; friendUsers = {}; curGameId = null; curGame = null;
@@ -297,7 +305,7 @@ async function acceptInvite(from, inv){
   const s = await get(gRef).catch(() => null);
   await remove(ref(db, `invites/${me.uid}/${from}`));
   if (!s || !s.exists() || s.val().status !== "waiting") return toast("انتهت هذه الدعوة");
-  await update(gRef, { status: "playing" });
+  await update(gRef, { status: "playing", dl: Date.now() + 15000 });
   openGame(inv.gameId);
 }
 async function declineInvite(from, inv){
@@ -323,7 +331,7 @@ $("btnRandom").onclick = async () => {
   if (taken) {
     await remove(ref(db, `games/${id}`));
     try {
-      await update(ref(db, `games/${taken.gameId}`), { o: me.uid, oName: me.displayName || "لاعب", oPhoto: me.photoURL || "", status: "playing" });
+      await update(ref(db, `games/${taken.gameId}`), { o: me.uid, oName: me.displayName || "لاعب", oPhoto: me.photoURL || "", status: "playing", dl: Date.now() + 15000 });
       openGame(taken.gameId);
     } catch (e) { toast("اللاعب غادر، حاول مرة أخرى"); }
   } else {
@@ -347,6 +355,9 @@ function openGame(id){
     if (!g) { if (!leaving) toast("انتهت المباراة"); return exitToLobby(); }
     curGame = g; renderGame(g);
   }, () => exitToLobby());
+  $("chatBox").innerHTML = "";
+  const u1 = gameUnsub, u2 = onChildAdded(ref(db, `games/${id}/chat`), s => addMsg(s.val()));
+  gameUnsub = () => { u1(); u2(); };
 }
 
 function renderGame(g){
@@ -372,6 +383,7 @@ function renderGame(g){
   else if (g.status === "finished") {
     st = g.winner === "draw" ? "🤝 تعادل!" : g.winner === mark ? "🎉 فزت!" : "😢 خسرت";
     $("btnRematch").style.display = "inline-block";
+    recordResult(g, mark);
   } else st = g.turn === mark ? `دورك (${mark})` : "دور الخصم...";
   $("status").textContent = st;
 }
@@ -386,7 +398,7 @@ async function move(i){
       g.board = b;
       const r = check(b);
       if (r) { g.status = "finished"; g.winner = r.w; }
-      else g.turn = mark === "X" ? "O" : "X";
+      else { g.turn = mark === "X" ? "O" : "X"; g.dl = Date.now() + 15000; }
       return g;
     });
   } catch (e) { toast("تعذّر تنفيذ الحركة"); }
@@ -395,7 +407,7 @@ async function move(i){
 $("btnRematch").onclick = async () => {
   await runTransaction(ref(db, `games/${curGameId}`), g => {
     if (!g || g.status !== "finished") return;
-    g.board = "---------"; g.winner = ""; g.status = "playing"; g.turn = "X";
+    g.board = "---------"; g.winner = ""; g.status = "playing"; g.turn = "X"; g.n = (g.n || 0) + 1; g.dl = Date.now() + 15000;
     return g;
   });
 };
@@ -431,6 +443,57 @@ function exitToLobby(){
   curGameId = null; curGame = null; myQueueGame = null;
   if (me) show("s-lobby");
 }
+
+/* ---------- النقاط والترتيب ---------- */
+let miscUnsubs = [];
+const recorded = new Set();
+function recordResult(g, mark){
+  const k = curGameId + ":" + (g.n || 0);
+  if (recorded.has(k)) return; recorded.add(k);
+  const f = g.winner === "draw" ? "draws" : g.winner === mark ? "wins" : "losses";
+  runTransaction(ref(db, `users/${me.uid}/${f}`), v => (v || 0) + 1).catch(() => {});
+}
+function listenStats(){
+  miscUnsubs.push(onValue(ref(db, `users/${me.uid}`), s => {
+    const u = s.val() || {};
+    $("myStats").textContent = `🏆 ${u.wins || 0} فوز · ${u.losses || 0} خسارة · ${u.draws || 0} تعادل`;
+  }));
+  miscUnsubs.push(onValue(query(ref(db, "users"), orderByChild("wins"), limitToLast(10)), s => {
+    const a = []; s.forEach(c => { const u = c.val(); if ((u.wins || 0) > 0) a.push(u); });
+    a.reverse();
+    $("lb").innerHTML = a.length ? a.map((u, i) => `<div class="item"><b>${i + 1}</b><img class="av" src="${av(u)}" alt=""><div class="grow name">${esc(u.name)}</div><b>${u.wins}</b></div>`).join("") : "لا توجد نتائج بعد";
+  }));
+}
+
+/* ---------- الدردشة ---------- */
+function addMsg(m){
+  if (!m) return;
+  const box = $("chatBox"), d = document.createElement("div");
+  d.innerHTML = `<b style="color:${m.u === me.uid ? "var(--x)" : "var(--o)"}">${esc(m.n)}:</b> ${esc(m.t)}`;
+  box.appendChild(d); box.scrollTop = box.scrollHeight;
+}
+function sendChat(t){
+  t = (t || "").trim().slice(0, 80);
+  if (!t || !curGameId) return;
+  push(ref(db, `games/${curGameId}/chat`), { u: me.uid, n: me.displayName || "لاعب", t }).catch(() => {});
+}
+$("chatSend").onclick = () => { sendChat($("chatIn").value); $("chatIn").value = ""; };
+$("chatIn").onkeydown = e => { if (e.key === "Enter") $("chatSend").click(); };
+document.querySelectorAll(".q").forEach(b => b.onclick = () => sendChat(b.textContent));
+
+/* ---------- مؤقت الحركة ---------- */
+setInterval(() => {
+  const g = curGame;
+  if (!me || !g || g.status !== "playing" || !g.dl || !curGameId) { $("timer").textContent = ""; return; }
+  const mark = g.x === me.uid ? "X" : "O";
+  const left = Math.ceil((g.dl - Date.now()) / 1000);
+  $("timer").textContent = `⏱️ ${Math.max(left, 0)}`;
+  if (left <= -2 && g.turn !== mark)
+    runTransaction(ref(db, `games/${curGameId}`), c => {
+      if (!c || c.status !== "playing" || !c.dl || c.dl > Date.now() - 1500) return;
+      c.status = "finished"; c.winner = c.turn === "X" ? "O" : "X"; return c;
+    }).catch(() => {});
+}, 500);
 
 /* ---------- الصوت (WebRTC) ---------- */
 const ICE = { iceServers: [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }] };
